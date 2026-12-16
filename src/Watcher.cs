@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace ChargeGuard
@@ -25,6 +27,11 @@ namespace ChargeGuard
      * - A device that powered on from the charger and is then unplugged -> launch SteamVR.
      * - A connection only counts as a power-on after the dongle saw a turn-off report (0x26) or
      *   60 s of silence, so a weak radio link that drops and reconnects is ignored.
+     * - No battery status within 12 s: a device that never reports one is taken as a normal
+     *   power-on. A device that has reported its battery before (remembered across restarts) is
+     *   not: its status was lost, and launching then started SteamVR for a GripVR put on the
+     *   charger (both times the radio module was starting as the device connected). It waits
+     *   instead, and a status that still comes decides as usual.
      */
     sealed class Dongle
     {
@@ -37,6 +44,7 @@ namespace ChargeGuard
         const byte ReportRfWatchman = 0x23, ReportRfWatchmanX2 = 0x24, ReportRfTurnOff = 0x26;
 
         readonly Watcher watcher;
+        public readonly string Serial;
         public readonly string Label;
 
         double lastReport;
@@ -45,6 +53,7 @@ namespace ChargeGuard
         bool linkUp;
         double connectedAt;
         bool decided = true;
+        bool waitingForStatus;   // past the timeout, waiting for a device that reports its battery
         // Battery bytes are only trusted while the device is still in the v1 protocol it boots
         // into; SteamVR switches it to another protocol.
         bool trusted;
@@ -53,6 +62,7 @@ namespace ChargeGuard
 
         public Dongle(string serial, Watcher watcher)
         {
+            Serial = serial;
             Label = "Dongle " + serial;
             this.watcher = watcher;
         }
@@ -89,6 +99,7 @@ namespace ChargeGuard
                 linkUp = true;
                 turnedOff = false;
                 connectedAt = now;
+                waitingForStatus = false;
                 startupLogged = 0;
                 if (!powerOn)
                 {
@@ -131,10 +142,12 @@ namespace ChargeGuard
             int percent = status & 0x7F;
             int? previous = battery;
             battery = status;
+            watcher.NoteBatteryDevice(Serial);
             if (!decided)
             {
                 decided = true;
-                Log.Info($"{Label}: battery {percent}% (0x{status:X2}), " +
+                Log.Info($"{Label}: battery {percent}% (0x{status:X2})" +
+                         (waitingForStatus ? $" after {lastReport - connectedAt:0}s" : "") + ", " +
                          (charging ? "charging -> not launching SteamVR" : "not charging -> normal power-on"));
                 if (!charging) watcher.Launch(Label);
             }
@@ -158,11 +171,20 @@ namespace ChargeGuard
                 linkUp = false;
                 Log.Info($"{Label}: link down");
             }
-            else if (!decided && now - connectedAt > DecideTimeout)
+            else if (!decided && !waitingForStatus && now - connectedAt > DecideTimeout)
             {
-                decided = true;
-                Log.Info($"{Label}: no battery status within {DecideTimeout:0}s -> treating as normal power-on");
-                watcher.Launch(Label);
+                if (watcher.ReportsBattery(Serial))
+                {
+                    waitingForStatus = true;
+                    Log.Info($"{Label}: no battery status within {DecideTimeout:0}s, but this device has reported " +
+                             "its battery before -> not launching, waiting for its status");
+                }
+                else
+                {
+                    decided = true;
+                    Log.Info($"{Label}: no battery status within {DecideTimeout:0}s -> treating as normal power-on");
+                    watcher.Launch(Label);
+                }
             }
         }
 
@@ -195,6 +217,7 @@ namespace ChargeGuard
         readonly Dictionary<string, Dongle> dongles = new Dictionary<string, Dongle>();
         readonly Dictionary<string, Thread> readers = new Dictionary<string, Thread>();
         readonly RadioWake.Supervisor radio = new RadioWake.Supervisor();
+        readonly HashSet<string> batteryDevices = BatteryDevices.Load();
         double lastLaunch = -1e9;
         bool launchPending;
 
@@ -203,6 +226,14 @@ namespace ChargeGuard
         Watcher(bool dryRun) { this.dryRun = dryRun; }
 
         static double Now() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+
+        /// <summary>Whether the device on this dongle has ever sent a battery status.</summary>
+        public bool ReportsBattery(string serial) => batteryDevices.Contains(serial);
+
+        public void NoteBatteryDevice(string serial)
+        {
+            if (batteryDevices.Add(serial)) BatteryDevices.Save(batteryDevices);
+        }
 
         public void Launch(string why)
         {
@@ -322,6 +353,9 @@ namespace ChargeGuard
         void Run(WaitHandle stop)
         {
             Log.Info($"{App.Name} {App.Version} watcher started" + (dryRun ? " (dry-run)" : ""));
+            lock (gate)
+                Log.Info("dongles whose device reports its battery: " +
+                         (batteryDevices.Count == 0 ? "none yet" : string.Join(", ", batteryDevices.OrderBy(s => s))));
             double lastScan = -1e9, lastSettingsCheck = -1e9;
             do
             {
@@ -378,6 +412,60 @@ namespace ChargeGuard
                 }
             }
             return 0;
+        }
+    }
+
+    /// <summary>
+    /// Dongles whose device has sent a battery status at least once, kept in a file across restarts
+    /// (one serial a line). On the first start without that file, earlier versions' log supplies
+    /// them: it has a "battery" line for every status they decided from.
+    /// </summary>
+    static class BatteryDevices
+    {
+        static readonly Encoding Utf8 = new UTF8Encoding(false);
+        static readonly Regex LoggedStatus = new Regex(@" Dongle (\S+): battery \d+%");
+
+        public static HashSet<string> Load()
+        {
+            var serials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (File.Exists(App.BatteryDevicesFile))
+                {
+                    foreach (string line in File.ReadAllLines(App.BatteryDevicesFile, Utf8))
+                        if (line.Trim().Length > 0) serials.Add(line.Trim());
+                    return serials;
+                }
+                foreach (string log in new[] { App.LogFile + ".2", App.LogFile + ".1", App.LogFile })
+                {
+                    if (!File.Exists(log)) continue;
+                    using (var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var reader = new StreamReader(stream, Utf8))
+                    {
+                        string line;
+                        while ((line = reader.ReadLine()) != null)
+                        {
+                            Match m = LoggedStatus.Match(line);
+                            if (m.Success) serials.Add(m.Groups[1].Value);
+                        }
+                    }
+                }
+                if (serials.Count > 0) Save(serials);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return serials;
+        }
+
+        public static void Save(HashSet<string> serials)
+        {
+            try
+            {
+                Directory.CreateDirectory(App.InstallDir);
+                File.WriteAllLines(App.BatteryDevicesFile, serials.OrderBy(s => s), Utf8);
+            }
+            catch (IOException e) { Log.Info($"WARNING: could not save {App.BatteryDevicesFile}: {e.Message}"); }
+            catch (UnauthorizedAccessException e) { Log.Info($"WARNING: could not save {App.BatteryDevicesFile}: {e.Message}"); }
         }
     }
 }

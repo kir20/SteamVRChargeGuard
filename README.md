@@ -45,6 +45,8 @@ Steam 자동 실행 설정도 설치 전 상태로 되돌아갑니다.
 - 헤드셋 버튼을 눌러 SteamVR을 켜는 기능(Vive 등)은 더 이상 동작하지 않습니다.
 - 판단 기록은 `%LOCALAPPDATA%\SteamVRChargeGuard\launcher.log`에 남습니다. 창의 **로그 보기**로 열 수 있습니다.
 - 1.1.0 이하에서는 PC를 재부팅하면 SteamVR을 한 번 켜기 전까지 기기가 동글에 연결되지 않아 자동 실행이 되지 않았습니다. 1.2.0에서 고쳤습니다.
+- 켜진 뒤 12초 안에 배터리 상태가 오지 않으면, 배터리 상태를 보내지 않는 기기로 보고 SteamVR을 켭니다. 다만 **전에 배터리 상태를 보낸 적이 있는 기기**는 켜지 않고 상태가 올 때까지 기다립니다 (1.3.0).
+  1.2.0에서는 충전기에 꽂은 GripVR이 가끔 배터리 상태를 보내지 않아 SteamVR이 켜졌습니다.
 - 확인한 기기 (Bigscreen Beyond 환경):
   - Shiftall GripVR VC2: 충전 케이블을 꽂으면 저절로 켜짐. 충전 중 켜짐 무시, 전원 버튼·케이블 뽑기로 자동 실행 확인
   - VIVE Tracker 3.0: 충전해도 저절로 켜지지 않음. 전원 버튼으로 켜면 자동 실행 확인
@@ -58,6 +60,7 @@ SteamVR still starts automatically when you **turn a device on with its power bu
 
 **How it works:** Steam's own auto-launch is turned off (`power.autoLaunchSteamVROnButtonPress = false`), and this program runs in the background at sign-in. It reads the dongles directly: a few seconds after powering on, a device reports its battery status, which says whether it is charging.
 Turning Steam's auto-launch off also stops Steam from waking the dongle radios after a reboot. So while SteamVR is closed, this program does that part itself. It runs the watchdog module from your SteamVR install's lighthouse driver (the same one Steam uses) so devices can connect, and it stops the module as soon as SteamVR starts. Before 1.2.0, devices could not connect after a reboot until SteamVR had been started once.
+If no battery status arrives within 12 s of a power-on, the device is taken to be one that never reports it, and SteamVR starts. A device that **has reported its battery before** waits for its status instead (1.3.0): in 1.2.0, a GripVR put on the charger sometimes sent no status and SteamVR started.
 
 **Install:** download `SteamVRChargeGuard.exe` from [Releases](https://github.com/kir20/SteamVRChargeGuard/releases/latest) and run it (SmartScreen: *More info → Run anyway*; the exe is not code-signed), close SteamVR, click **Install**, then restart Steam once.
 **Uninstall:** run the exe again and click **Uninstall**, or use Windows *Settings → Apps*. Steam's auto-launch setting is restored.
@@ -75,6 +78,8 @@ GripVR のように充電ケーブルを挿すと自動で電源が入るデバ�
 USB ドングル（Watchman Dongle / Valve VR Radio）に接続されたコントローラー・トラッカーが対象です。ヘッドセットのボタンで SteamVR を起動する機能は使えなくなります。動作確認: Shiftall GripVR VC2（充電で自動的に電源オン。充電中の起動は無視、電源ボタン・ケーブルを抜くと自動起動）、VIVE Tracker 3.0（充電しても電源は入らない。電源ボタンで自動起動）。
 
 Steam の自動起動を切ると、再起動後に Steam がドングルの無線を起こす処理も止まります。そのため SteamVR が終了している間は、このプログラムがその役目を代わりに担います。インストール済み SteamVR の lighthouse ドライバーに入っている watchdog モジュール（Steam が使うものと同じ）を動かしてデバイスが接続できるようにし、SteamVR が起動するとすぐに止めます。1.1.0 以前は、再起動後に一度 SteamVR を起動するまでデバイスが接続できませんでした（1.2.0 で修正）。
+
+電源オンから 12 秒以内にバッテリー状態が届かない場合は、バッテリー状態を送らないデバイスとみなして SteamVR を起動します。ただし**以前にバッテリー状態を送ったことのあるデバイス**は起動せず、状態が届くまで待ちます（1.3.0）。1.2.0 では、充電器に挿した GripVR がまれにバッテリー状態を送らず、SteamVR が起動していました。
 
 ## Build
 

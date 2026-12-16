@@ -12,7 +12,7 @@ namespace ChargeGuard
     {
         public const string Name = "SteamVR Charge Guard";
         public const string Id = "SteamVRChargeGuard";
-        public const string Version = "1.2.0";
+        public const string Version = "1.3.0";
         public const string ExeName = Id + ".exe";
         public const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Id;
@@ -24,6 +24,7 @@ namespace ChargeGuard
         public static readonly string InstalledExe = Path.Combine(InstallDir, ExeName);
         public static readonly string StateFile = Path.Combine(InstallDir, "install.json");
         public static readonly string LogFile = Path.Combine(InstallDir, "launcher.log");
+        public static readonly string BatteryDevicesFile = Path.Combine(InstallDir, "battery-devices.txt");
 
         public static string ThisExe => Process.GetCurrentProcess().MainModule.FileName;
 
